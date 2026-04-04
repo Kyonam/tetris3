@@ -51,15 +51,24 @@ export default function TetrisGame() {
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const gameLoopRef = useRef<NodeJS.Timeout | null>(null);
   const statusRef = useRef<GameStatus>('START');
+  const touchStartRef = useRef<{ x: number, y: number, time: number } | null>(null);
+  const touchLastMoveRef = useRef<{ x: number, y: number } | null>(null);
 
   useEffect(() => { statusRef.current = status; }, [status]);
+
+  const getRandomTetromino = useCallback(() => {
+    // Increase weight for I and O blocks (3 entries each vs 1 for others)
+    const types: TetrominoType[] = ['I', 'I', 'I', 'O', 'O', 'O', 'T', 'S', 'Z', 'L', 'J'];
+    const type = types[Math.floor(Math.random() * types.length)];
+    return { ...TETROMINOS[type], pos: { x: 3, y: 0 } };
+  }, []);
 
   const startGame = () => {
     if (!playerName.trim()) return;
     setBoard(Array.from({ length: ROWS }, () => Array(COLS).fill(0)));
     setLinesCleared(0); setScore(0); setElapsedTime(0);
-    setCurrPiece({...TETROMINOS[(['I','O','T','S','Z','L','J'][Math.floor(Math.random()*7)]) as TetrominoType], pos: {x:3, y:0}});
-    setNextPiece({...TETROMINOS[(['I','O','T','S','Z','L','J'][Math.floor(Math.random()*7)]) as TetrominoType], pos: {x:3, y:0}});
+    setCurrPiece(getRandomTetromino());
+    setNextPiece(getRandomTetromino());
     setStatus('PLAYING');
   };
 
@@ -137,8 +146,8 @@ export default function TetrisGame() {
     } else setBoard(newBoard);
 
     setCurrPiece(nextPiece);
-    setNextPiece({...TETROMINOS[(['I','O','T','S','Z','L','J'][Math.floor(Math.random()*7)]) as TetrominoType], pos: {x:3, y:0}});
-  }, [nextPiece]);
+    setNextPiece(getRandomTetromino());
+  }, [nextPiece, getRandomTetromino]);
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -218,11 +227,79 @@ export default function TetrisGame() {
     return b;
   };
 
+  // --- Touch Controls ---
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (status !== 'PLAYING') return;
+    const touch = e.touches[0];
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+    touchLastMoveRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (!touchStartRef.current || !touchLastMoveRef.current || status !== 'PLAYING') return;
+    
+    // Prevent default scrolling
+    if (e.cancelable) e.preventDefault();
+
+    const touch = e.touches[0];
+    const dx = touch.clientX - touchLastMoveRef.current.x;
+    const dy = touch.clientY - touchLastMoveRef.current.y;
+
+    const MOVE_THRESHOLD = 30; // Movement sensitivity
+
+    // Horizontal Movement
+    if (Math.abs(dx) > MOVE_THRESHOLD) {
+      if (movePiece(dx > 0 ? 1 : -1, 0)) {
+        touchLastMoveRef.current.x = touch.clientX;
+      }
+    }
+    
+    // Vertical Movement (Soft Drop)
+    if (dy > MOVE_THRESHOLD) {
+      if (movePiece(0, 1)) {
+        touchLastMoveRef.current.y = touch.clientY;
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (!touchStartRef.current || status !== 'PLAYING') return;
+    
+    const touch = e.changedTouches[0];
+    const totalDX = touch.clientX - touchStartRef.current.x;
+    const totalDY = touch.clientY - touchStartRef.current.y;
+    const duration = Date.now() - touchStartRef.current.time;
+
+    const FLICK_TIME_THRESHOLD = 250;
+    const FLICK_DIST_THRESHOLD = 50;
+
+    // Up Swipe -> Rotate
+    if (totalDY < -FLICK_DIST_THRESHOLD && Math.abs(totalDX) < Math.abs(totalDY)) {
+      rotatePiece();
+    }
+    // Fast Down Flick -> Hard Drop
+    else if (totalDY > FLICK_DIST_THRESHOLD && duration < FLICK_TIME_THRESHOLD && Math.abs(totalDX) < Math.abs(totalDY)) {
+      if (currPieceRef.current) {
+        let ny = currPieceRef.current.pos.y; 
+        while(!checkCollision(currPieceRef.current, {x:currPieceRef.current.pos.x, y:ny+1})) ny++; 
+        lockPiece({...currPieceRef.current, pos: { ...currPieceRef.current.pos, y: ny }}, boardRef.current);
+      }
+    }
+
+    touchStartRef.current = null;
+    touchLastMoveRef.current = null;
+  };
+
   const formatTime = (s: number) => `${Math.floor(s/60)}:${(s%60).toString().padStart(2,'0')}`;
 
   return (
-    <GradientBackground className="min-h-screen font-sans" overlay overlayOpacity={0.6}>
-        <main className="p-4 md:p-8 flex-1 flex flex-col justify-center">
+    <GradientBackground className="min-h-screen font-sans overflow-hidden" overlay overlayOpacity={0.6}>
+        <main 
+            className="p-4 md:p-8 flex-1 flex flex-col justify-center select-none"
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+        >
             {status === 'START' && (
                 <div className="flex flex-col items-center justify-center animate-in fade-in slide-in-from-bottom-4">
                     <div className="mb-12 space-y-4 text-center">
@@ -268,7 +345,7 @@ export default function TetrisGame() {
                     </div>
 
                     {/* Center: Game Board */}
-                    <div className="relative group">
+                    <div className="relative group touch-none">
                         <div className="absolute -inset-4 bg-white/10 blur-2xl rounded-full opacity-0 group-hover:opacity-100 transition-opacity"></div>
                         <div className="relative bg-slate-100 p-2 rounded-3xl border shadow-2xl overflow-hidden ring-1 ring-white/20">
                             <div className="grid grid-cols-10 gap-px bg-slate-200">
