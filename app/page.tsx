@@ -29,12 +29,14 @@ const TETROMINOS: Record<TetrominoType, Tetromino> = {
   J: { type: 'J', shape: [[1,0,0], [1,1,1], [0,0,0]], color: 'bg-blue-400' },
 };
 
-type GameStatus = 'START' | 'PLAYING' | 'PAUSED' | 'FINISHED';
+type GameStatus = 'START' | 'PLAYING' | 'PAUSED' | 'FINISHED' | 'FAILED';
 
 import { GradientBackground } from '@/components/gradient-background';
 import { FlowButton } from '@/components/flow-button';
 import { getRankings, saveRecord } from '@/lib/actions';
 import { cn } from '@/lib/utils';
+import { motion } from 'framer-motion';
+import confetti from 'canvas-confetti';
 
 export default function TetrisGame() {
   const [status, setStatus] = useState<GameStatus>('START');
@@ -53,6 +55,30 @@ export default function TetrisGame() {
   const statusRef = useRef<GameStatus>('START');
   const touchStartRef = useRef<{ x: number, y: number, time: number } | null>(null);
   const touchLastMoveRef = useRef<{ x: number, y: number } | null>(null);
+  const musicRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const audio = new Audio('/music.mp3');
+      audio.loop = true;
+      musicRef.current = audio;
+    }
+    return () => {
+      if (musicRef.current) {
+        musicRef.current.pause();
+        musicRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!musicRef.current) return;
+    if (status === 'PLAYING' && isSoundOn) {
+      musicRef.current.play().catch(e => console.error("Background music play failed:", e));
+    } else if (status === 'PAUSED' || status === 'FINISHED' || status === 'FAILED' || status === 'START' || !isSoundOn) {
+      musicRef.current.pause();
+    }
+  }, [status, isSoundOn]);
 
   useEffect(() => { statusRef.current = status; }, [status]);
 
@@ -115,7 +141,22 @@ export default function TetrisGame() {
             }
         });
     });
-    if (pieceToLock.pos.y <= 0) { setStatus('FINISHED'); return; }
+    if (pieceToLock.pos.y <= 0) { 
+        setStatus('FAILED'); 
+        if (isSoundOn) {
+            const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(220, ctx.currentTime);
+            osc.frequency.linearRampToValueAtTime(110, ctx.currentTime + 0.5);
+            gain.gain.setValueAtTime(0.1, ctx.currentTime);
+            gain.gain.linearRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+            osc.connect(gain); gain.connect(ctx.destination);
+            osc.start(); osc.stop(ctx.currentTime + 0.5);
+        }
+        return; 
+    }
 
     const playClearSound = () => {
         if (!isSoundOn) return;
@@ -145,9 +186,55 @@ export default function TetrisGame() {
         playClearSound();
     } else setBoard(newBoard);
 
+
     setCurrPiece(nextPiece);
     setNextPiece(getRandomTetromino());
   }, [nextPiece, getRandomTetromino]);
+
+  const playFireworkSound = useCallback(() => {
+    if (!isSoundOn) return;
+    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(150, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(40, ctx.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(); osc.stop(ctx.currentTime + 0.3);
+  }, [isSoundOn]);
+
+  useEffect(() => {
+    if (status === 'FINISHED' && isSoundOn) {
+      const duration = 5 * 1000;
+      const animationEnd = Date.now() + duration;
+      const defaults = { startVelocity: 30, spread: 360, ticks: 60, zIndex: 50 };
+
+      const randomInRange = (min: number, max: number) => Math.random() * (max - min) + min;
+
+      const interval: any = setInterval(() => {
+        const timeLeft = animationEnd - Date.now();
+
+        if (timeLeft <= 0) {
+          return clearInterval(interval);
+        }
+
+        const particleCount = 50 * (timeLeft / duration);
+        
+        // Random firework origins
+        const originLeft = { x: randomInRange(0.1, 0.3), y: Math.random() - 0.2 };
+        const originRight = { x: randomInRange(0.7, 0.9), y: Math.random() - 0.2 };
+
+        confetti({ ...defaults, particleCount, origin: originLeft });
+        confetti({ ...defaults, particleCount, origin: originRight });
+        
+        playFireworkSound();
+      }, 500);
+      
+      return () => clearInterval(interval);
+    }
+  }, [status, isSoundOn, playFireworkSound]);
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -389,35 +476,51 @@ export default function TetrisGame() {
                 </div>
             )}
 
-            {status === 'FINISHED' && (
-                <div className="flex flex-col items-center justify-center py-12 animate-in zoom-in-95 duration-300">
-                    <Icons.Trophy className="text-yellow-500 mb-6" />
-                    <h1 className="text-5xl font-black mb-2 text-white drop-shadow-sm">미션 완료!</h1>
-                    <p className="text-white/80 mb-10">당신의 새로운 기록이 달성되었습니다.</p>
-                    <div className="grid grid-cols-1 gap-4 w-full max-w-[200px] mb-12">
+            {(status === 'FINISHED' || status === 'FAILED') && (
+                <div className="flex flex-col items-center justify-center py-12 animate-in zoom-in-95 duration-300 relative">
+                    {status === 'FINISHED' ? (
+                        <>
+                            <Icons.Trophy className="text-yellow-500 mb-6 relative z-10" />
+                            <h1 className="text-5xl font-black mb-2 text-white drop-shadow-sm relative z-10">미션 완료!</h1>
+                            <p className="text-white/80 mb-10 relative z-10">당신의 새로운 기록이 달성되었습니다.</p>
+                        </>
+                    ) : (
+                        <>
+                            <div className="w-20 h-20 bg-red-500/20 rounded-full flex items-center justify-center mb-6">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="text-red-500"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>
+                            </div>
+                            <h1 className="text-5xl font-black mb-2 text-white drop-shadow-sm">미션 실패</h1>
+                            <p className="text-white/80 mb-10 text-center">블록이 너무 높이 쌓였습니다.<br/>다음 기회에 다시 도전해보세요!</p>
+                        </>
+                    )}
+                    
+                    <div className="grid grid-cols-1 gap-4 w-full max-w-[200px] mb-12 relative z-10">
                         <div className="bg-white p-6 rounded-xl border shadow-sm">
                             <p className="text-[10px] font-black text-slate-400 mb-1">TIME</p>
                             <p className="text-3xl font-black text-slate-900">{formatTime(elapsedTime)}</p>
                         </div>
                     </div>
-                    <div className="w-full max-w-sm bg-white/10 backdrop-blur-md rounded-2xl border p-6 mb-8">
-                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest text-center mb-6">🏆 TOP 3 RANKING</p>
-                        <div className="space-y-4">
-                            {rankings.map((r, i) => (
-                                <div key={i} className="flex items-center justify-between p-3 bg-white/5 rounded-xl border border-white/10">
-                                    <div className="flex items-center gap-4">
-                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-black text-xs ${i===0?'bg-yellow-500':i===1?'bg-slate-300':i===2?'bg-amber-600':'bg-slate-100'} text-slate-900`}>{i+1}</div>
-                                        <p className="font-bold text-white">{r.name}</p>
-                                    </div>
-                                    <p className="font-mono font-bold text-white">{r.finishtime}</p>
-                                </div>
-                            ))}
-                            {rankings.length === 0 && <p className="text-white/40 text-center text-xs py-4">랭킹 데이터를 불러오는 중...</p>}
-                        </div>
-                    </div>
 
-                    <div className="flex flex-col gap-3 w-full max-w-sm">
-                        <FlowButton className="w-full" text="다시 하기 RETRY" onClick={startGame} />
+                    {status === 'FINISHED' && (
+                        <div className="w-full max-w-sm bg-white/10 backdrop-blur-md rounded-2xl border p-6 mb-8 relative z-10">
+                            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest text-center mb-6">🏆 TOP 3 RANKING</p>
+                            <div className="space-y-4">
+                                {rankings.map((r, i) => (
+                                    <div key={i} className="flex items-center justify-between p-3 bg-white/5 rounded-xl border border-white/10">
+                                        <div className="flex items-center gap-4">
+                                            <div className={`w-8 h-8 rounded-full flex items-center justify-center font-black text-xs ${i===0?'bg-yellow-500':i===1?'bg-slate-300':i===2?'bg-amber-600':'bg-slate-100'} text-slate-900`}>{i+1}</div>
+                                            <p className="font-bold text-white">{r.name}</p>
+                                        </div>
+                                        <p className="font-mono font-bold text-white">{r.finishtime}</p>
+                                    </div>
+                                ))}
+                                {rankings.length === 0 && <p className="text-white/40 text-center text-xs py-4">랭킹 데이터를 불러오는 중...</p>}
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="flex flex-col gap-3 w-full max-w-sm relative z-10">
+                        <FlowButton className="w-full" text={status === 'FINISHED' ? "다시 하기 RETRY" : "재도전 RETRY"} onClick={startGame} />
                         <FlowButton className="w-full" text="처음으로 HOME" onClick={()=>setStatus('START')} icon={<Icons.Home/>} />
                     </div>
                 </div>
